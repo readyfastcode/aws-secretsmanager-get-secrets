@@ -19247,7 +19247,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.cleanVariable = exports.extractAliasAndSecretIdFromInput = exports.isSecretArn = exports.transformToValidEnvName = exports.isJSONString = exports.injectSecret = exports.getSecretValue = exports.getSecretsWithPrefix = exports.buildSecretsList = void 0;
+exports.cleanVariable = exports.extractAliasAndSecretIdFromInput = exports.isSecretArn = exports.assertValidEnvName = exports.transformToValidEnvName = exports.isJSONString = exports.injectSecret = exports.getSecretValue = exports.getSecretsWithPrefix = exports.buildSecretsList = void 0;
 const core = __importStar(__nccwpck_require__(2186));
 const client_secrets_manager_1 = __nccwpck_require__(9600);
 const constants_1 = __nccwpck_require__(9042);
@@ -19372,25 +19372,23 @@ function injectSecret(secretName, secretValue, parseJsonSecrets, tempEnvName) {
         for (const k in secretMap) {
             const keyValue = typeof secretMap[k] === 'string' ? secretMap[k] : JSON.stringify(secretMap[k]);
             // Append the current key to the name of the env variable
-            // const newEnvName = `${tempEnvName || transformToValidEnvName(secretName)}_${transformToValidEnvName(k)}`;
-            secretsToCleanup = [...secretsToCleanup, ...injectSecret(secretName, keyValue, parseJsonSecrets, k)];
+            const newEnvName = `${tempEnvName || transformToValidEnvName(secretName)}_${transformToValidEnvName(k)}`;
+            secretsToCleanup = [...secretsToCleanup, ...injectSecret(secretName, keyValue, parseJsonSecrets, newEnvName)];
         }
     }
     else {
         const envName = tempEnvName ? tempEnvName : transformToValidEnvName(secretName);
+        assertValidEnvName(envName);
         // Fail the action if this variable name is already in use, or is our cleanup name
         if (process.env[envName] || envName === constants_1.CLEANUP_NAME) {
-            // throw new Error(`The environment name '${ envName }' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
-            console.error(`The environment name '${envName}' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
+            throw new Error(`The environment name '${envName}' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
         }
-        else {
-            // Inject a single secret
-            core.setSecret(secretValue);
-            // Export variable
-            core.debug(`Injecting secret ${secretName} as environment variable '${envName}'.`);
-            core.exportVariable(envName, secretValue);
-            secretsToCleanup.push(envName);
-        }
+        // Inject a single secret
+        core.setSecret(secretValue);
+        // Export variable
+        core.debug(`Injecting secret ${secretName} as environment variable '${envName}'.`);
+        core.exportVariable(envName, secretValue);
+        secretsToCleanup.push(envName);
     }
     return secretsToCleanup;
 }
@@ -19423,6 +19421,15 @@ function transformToValidEnvName(secretName) {
     return secretName.replace(/[^a-zA-Z0-9_]/g, '_').toUpperCase();
 }
 exports.transformToValidEnvName = transformToValidEnvName;
+/*
+ * Throws unless the name is safe to write to the GitHub environment file
+ */
+function assertValidEnvName(envName) {
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(envName)) {
+        throw new Error('Refusing to set an environment variable with an invalid name. Names may contain only uppercase letters, digits, and underscores, and cannot begin with a digit.');
+    }
+}
+exports.assertValidEnvName = assertValidEnvName;
 /**
  * Checks if the given secretId is an ARN
  *
@@ -19458,6 +19465,7 @@ exports.extractAliasAndSecretIdFromInput = extractAliasAndSecretIdFromInput;
  * Cleans up an environment variable
  */
 function cleanVariable(variableName) {
+    assertValidEnvName(variableName);
     core.exportVariable(variableName, '');
     delete process.env[variableName];
 }
