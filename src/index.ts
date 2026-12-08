@@ -4,8 +4,10 @@ import {
     buildSecretsList,
     isSecretArn,
     getSecretValue,
-    injectSecret,
+    getSecretEnvVariables,
+    injectSecrets,
     extractAliasAndSecretIdFromInput,
+    SecretEnvVariable,
     SecretValueResponse
 } from "./utils";
 import { CLEANUP_NAME } from "./constants";
@@ -21,12 +23,12 @@ export async function run(): Promise<void> {
         core.info('Building secrets list...');
         const secretIds: string[] = await buildSecretsList(client, secretConfigInputs);
 
-        // Keep track of secret names that will need to be cleaned from the environment
-        let secretsToCleanup = [] as string[];
+        // Collect every variable before injecting any, so that a name collision exports nothing
+        let secretsToInject = [] as SecretEnvVariable[];
 
         core.info('Your secret names may be transformed in order to be valid environment variables (see README). Enable Debug logging in order to view the new environment names.');
 
-        // Get and inject secret values
+        // Get secret values
         for (let secretId of secretIds) {
             //  Optionally let user set an alias, i.e. `ENV_NAME,secret_name`
             let secretAlias = '';
@@ -41,13 +43,15 @@ export async function run(): Promise<void> {
                     secretAlias = isArn ? secretValueResponse.name : secretId;
                 }
 
-                const injectedSecrets = injectSecret(secretAlias, secretValueResponse.secretValue, parseJsonSecrets);
-                secretsToCleanup = [...secretsToCleanup, ...injectedSecrets];
+                secretsToInject = [...secretsToInject, ...getSecretEnvVariables(secretAlias, secretValueResponse.secretValue, parseJsonSecrets)];
             } catch (err) {
                 // Fail action for any error
                 core.setFailed(`Failed to fetch secret: '${secretId}'. Error: ${err}.`)
             } 
         }
+
+        // Inject secret values, keeping track of the names that will need to be cleaned from the environment
+        const secretsToCleanup = injectSecrets(secretsToInject);
 
         // Export the names of variables to clean up after completion
         core.exportVariable(CLEANUP_NAME, JSON.stringify(secretsToCleanup));
