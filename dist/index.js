@@ -19170,10 +19170,10 @@ function run() {
             // Get final list of secrets to request
             core.info('Building secrets list...');
             const secretIds = yield (0, utils_1.buildSecretsList)(client, secretConfigInputs);
-            // Keep track of secret names that will need to be cleaned from the environment
-            let secretsToCleanup = [];
+            // Collect every variable before injecting any, so that a name collision exports nothing
+            let secretsToInject = [];
             core.info('Your secret names may be transformed in order to be valid environment variables (see README). Enable Debug logging in order to view the new environment names.');
-            // Get and inject secret values
+            // Get secret values
             for (let secretId of secretIds) {
                 //  Optionally let user set an alias, i.e. `ENV_NAME,secret_name`
                 let secretAlias = '';
@@ -19185,14 +19185,15 @@ function run() {
                     if (!secretAlias) {
                         secretAlias = isArn ? secretValueResponse.name : secretId;
                     }
-                    const injectedSecrets = (0, utils_1.injectSecret)(secretAlias, secretValueResponse.secretValue, parseJsonSecrets);
-                    secretsToCleanup = [...secretsToCleanup, ...injectedSecrets];
+                    secretsToInject = [...secretsToInject, ...(0, utils_1.getSecretEnvVariables)(secretAlias, secretValueResponse.secretValue, parseJsonSecrets)];
                 }
                 catch (err) {
                     // Fail action for any error
                     core.setFailed(`Failed to fetch secret: '${secretId}'. Error: ${err}.`);
                 }
             }
+            // Inject secret values, keeping track of the names that will need to be cleaned from the environment
+            const secretsToCleanup = (0, utils_1.injectSecrets)(secretsToInject);
             // Export the names of variables to clean up after completion
             core.exportVariable(constants_1.CLEANUP_NAME, JSON.stringify(secretsToCleanup));
             core.info("Completed adding secrets.");
@@ -19247,7 +19248,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.cleanVariable = exports.extractAliasAndSecretIdFromInput = exports.isSecretArn = exports.transformToValidEnvName = exports.isJSONString = exports.injectSecret = exports.getSecretValue = exports.getSecretsWithPrefix = exports.buildSecretsList = void 0;
+exports.cleanVariable = exports.extractAliasAndSecretIdFromInput = exports.isSecretArn = exports.transformToValidEnvName = exports.isJSONString = exports.injectSecret = exports.injectSecrets = exports.getSecretEnvVariables = exports.getSecretValue = exports.getSecretsWithPrefix = exports.buildSecretsList = void 0;
 const core = __importStar(__nccwpck_require__(2186));
 const client_secrets_manager_1 = __nccwpck_require__(9600);
 const constants_1 = __nccwpck_require__(9042);
@@ -19357,6 +19358,63 @@ function getSecretValue(client, secretId) {
 }
 exports.getSecretValue = getSecretValue;
 /**
+ * Transforms a secret into the environment variables it would be injected as, without injecting them
+ *
+ * @param secretName: Name of the secret
+ * @param secretValue: Value to set for secret
+ * @param parseJsonSecrets: Indicates whether to deserialize JSON secrets
+ * @param tempEnvName: If parsing JSON secrets, contains the current name for the env variable
+ */
+function getSecretEnvVariables(secretName, secretValue, parseJsonSecrets, tempEnvName) {
+    let variables = [];
+    if (parseJsonSecrets && isJSONString(secretValue)) {
+        // Recursively parses json secrets
+        const secretMap = JSON.parse(secretValue);
+        for (const k in secretMap) {
+            const keyValue = typeof secretMap[k] === 'string' ? secretMap[k] : JSON.stringify(secretMap[k]);
+            // Append the current key to the name of the env variable
+            // const newEnvName = `${tempEnvName || transformToValidEnvName(secretName)}_${transformToValidEnvName(k)}`;
+            variables = [...variables, ...getSecretEnvVariables(secretName, keyValue, parseJsonSecrets, k)];
+        }
+    }
+    else {
+        const envName = tempEnvName ? tempEnvName : transformToValidEnvName(secretName);
+        variables.push({ secretName, envName, secretValue });
+    }
+    return variables;
+}
+exports.getSecretEnvVariables = getSecretEnvVariables;
+/**
+ * Injects secrets as masked environmental variables. Every variable is validated before any is
+ * exported, so a name collision fails without exporting either of the colliding values.
+ *
+ * @param variables: Environment variables to inject, as returned by getSecretEnvVariables
+ * @returns Names of the injected environment variables
+ */
+function injectSecrets(variables) {
+    // Environment variable names are case-insensitive on Windows runners
+    const normalize = (name) => process.platform === 'win32' ? name.toUpperCase() : name;
+    const reservedName = normalize(constants_1.CLEANUP_NAME);
+    const envNames = new Set();
+    for (const { envName } of variables) {
+        const normalizedName = normalize(envName);
+        // Fail the action if this variable name is already in use, or is our cleanup name
+        if (envNames.has(normalizedName) || process.env[envName] !== undefined || normalizedName === reservedName) {
+            throw new Error(`The environment name '${envName}' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
+        }
+        envNames.add(normalizedName);
+    }
+    for (const { secretName, envName, secretValue } of variables) {
+        // Inject a single secret
+        core.setSecret(secretValue);
+        // Export variable
+        core.debug(`Injecting secret ${secretName} as environment variable '${envName}'.`);
+        core.exportVariable(envName, secretValue);
+    }
+    return variables.map(({ envName }) => envName);
+}
+exports.injectSecrets = injectSecrets;
+/**
  * Transforms and injects secret as a masked environmental variable
  *
  * @param secretName: Name of the secret
@@ -19365,34 +19423,7 @@ exports.getSecretValue = getSecretValue;
  * @param tempEnvName: If parsing JSON secrets, contains the current name for the env variable
  */
 function injectSecret(secretName, secretValue, parseJsonSecrets, tempEnvName) {
-    let secretsToCleanup = [];
-    if (parseJsonSecrets && isJSONString(secretValue)) {
-        // Recursively parses json secrets
-        const secretMap = JSON.parse(secretValue);
-        for (const k in secretMap) {
-            const keyValue = typeof secretMap[k] === 'string' ? secretMap[k] : JSON.stringify(secretMap[k]);
-            // Append the current key to the name of the env variable
-            // const newEnvName = `${tempEnvName || transformToValidEnvName(secretName)}_${transformToValidEnvName(k)}`;
-            secretsToCleanup = [...secretsToCleanup, ...injectSecret(secretName, keyValue, parseJsonSecrets, k)];
-        }
-    }
-    else {
-        const envName = tempEnvName ? tempEnvName : transformToValidEnvName(secretName);
-        // Fail the action if this variable name is already in use, or is our cleanup name
-        if (process.env[envName] || envName === constants_1.CLEANUP_NAME) {
-            // throw new Error(`The environment name '${ envName }' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
-            console.error(`The environment name '${envName}' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
-        }
-        else {
-            // Inject a single secret
-            core.setSecret(secretValue);
-            // Export variable
-            core.debug(`Injecting secret ${secretName} as environment variable '${envName}'.`);
-            core.exportVariable(envName, secretValue);
-            secretsToCleanup.push(envName);
-        }
-    }
-    return secretsToCleanup;
+    return injectSecrets(getSecretEnvVariables(secretName, secretValue, parseJsonSecrets, tempEnvName));
 }
 exports.injectSecret = injectSecret;
 /*
