@@ -138,25 +138,25 @@ export function injectSecret(secretName: string, secretValue: string, parseJsonS
       const keyValue = typeof secretMap[k] === 'string' ? secretMap[k] : JSON.stringify(secretMap[k]);
 
       // Append the current key to the name of the env variable
-      // const newEnvName = `${tempEnvName || transformToValidEnvName(secretName)}_${transformToValidEnvName(k)}`;
-      secretsToCleanup = [...secretsToCleanup, ...injectSecret(secretName, keyValue, parseJsonSecrets, k)];
+      const newEnvName = `${tempEnvName || transformToValidEnvName(secretName)}_${transformToValidEnvName(k)}`;
+      secretsToCleanup = [...secretsToCleanup, ...injectSecret(secretName, keyValue, parseJsonSecrets, newEnvName)];
     }
   } else {
     const envName = tempEnvName ? tempEnvName : transformToValidEnvName(secretName);
+    assertValidEnvName(envName);
 
     // Fail the action if this variable name is already in use, or is our cleanup name
     if (process.env[envName] || envName === CLEANUP_NAME) {
-      // throw new Error(`The environment name '${ envName }' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
-      console.error(`The environment name '${ envName }' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
-    } else {
-      // Inject a single secret
-      core.setSecret(secretValue);
-
-      // Export variable
-      core.debug(`Injecting secret ${ secretName } as environment variable '${ envName }'.`);
-      core.exportVariable(envName, secretValue);
-      secretsToCleanup.push(envName);
+      throw new Error(`The environment name '${ envName }' is already in use. Please use an alias to ensure that each secret has a unique environment name`);
     }
+
+    // Inject a single secret
+    core.setSecret(secretValue);
+
+    // Export variable
+    core.debug(`Injecting secret ${ secretName } as environment variable '${ envName }'.`);
+    core.exportVariable(envName, secretValue);
+    secretsToCleanup.push(envName);
   }
 
   return secretsToCleanup;
@@ -188,6 +188,15 @@ export function transformToValidEnvName(secretName: string): string {
 
   // Remove invalid characters
   return secretName.replace(/[^a-zA-Z0-9_]/g, '_').toUpperCase()
+}
+
+/*
+ * Throws unless the name is safe to write to the GitHub environment file
+ */
+export function assertValidEnvName(envName: string): void {
+  if (!/^[A-Z_][A-Z0-9_]*$/.test(envName)) {
+    throw new Error('Refusing to set an environment variable with an invalid name. Names may contain only uppercase letters, digits, and underscores, and cannot begin with a digit.');
+  }
 }
 
 
@@ -229,6 +238,7 @@ export function extractAliasAndSecretIdFromInput(input: string): [string, string
  * Cleans up an environment variable
  */
 export function cleanVariable(variableName: string) {
+  assertValidEnvName(variableName);
   core.exportVariable(variableName, '');
   delete process.env[variableName];
 }
